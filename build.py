@@ -8,10 +8,10 @@ SRC = os.path.join(HERE, '一加13官方c17103杜比全景+解码器_KSU_1.zip')
 SRC_SHA = '6a3af66bb7e6a013d1feb50f9495186587e403e641ee98c4b7daa06c6b6eb86d'
 MOD = os.path.join(HERE, 'module')
 DIST = os.path.join(HERE, 'dist')
-STOCK = {  # 2026-12-02 从 PJZ110_17.0.1.202(CN01) 读到的原文件校验值
-    '/system_ext/etc/vintf/manifest.xml': '9e43a7c680edb0fb0da3fbe18ae72ccc77ecf7b189e319bb777fe339ba40d9ee',
-    '/vendor/etc/vintf/manifest/android.hardware.drm-service.clearkey.xml': '287c7bb198db160e2f2f43f2ad8e252e45994232b9e49defeb7f435de00592e0',
-    '/odm/etc/audio_effects_config.xml': 'f80ad6eff3f9ea5de7e7500ba8159df2d02052b37d031d8f35e1475603664eea',
+STOCK = {  # 2026-12-03 从 PJZ110_17.0.2.301(CN01) 读到的原文件校验值
+    '/system_ext/etc/vintf/manifest.xml': '7e90836ab65c9203711c79eb806f327ac072861e69233dd1796e616ae5362da2',
+    '/vendor/etc/vintf/manifest/android.hardware.drm-service.clearkey.xml': '129075ae373322a04d4223903a19b73030a42c3770b60d298eacb16a419185fe',
+    '/odm/etc/audio_effects_config.xml': 'ea3a9a77edf3601a02fe5ee1643f27924ed856f565ae95468ce3695a6d02e783',
 }
 VINTF = [
     ('vintf/system_ext.xml', 'early/vintf/system_ext/etc/vintf/manifest.xml', '/system_ext/etc/vintf/manifest.xml', 'u:object_r:system_file:s0'),
