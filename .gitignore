@@ -7,6 +7,7 @@ stock/
 dist/
 app/out/LunarisDolby.apk
 app/out/audioinfo
+app/out/atmosprobe
 app/out/quiet.dex
 app/build/
 
@@ -30,3 +31,6 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+
+# OpenSL ES probe build output
+tests/slprobe/slprobe

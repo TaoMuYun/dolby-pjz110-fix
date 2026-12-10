@@ -36,8 +36,12 @@ def load(raw_bytes, start):
             op, ar = m[2], re.sub(r'\s*<.*?>', '', m[3]).strip()
             if op in ('b', 'bl', 'cbz', 'cbnz', 'tbz', 'tbnz', 'adr', 'adrp') or op.startswith('b.'):
                 *h, t = ar.split(', ')
-                base = start & ~0xfff if op == 'adrp' else start
-                ar = ', '.join(h + [hex((int(t, 16) + base) & M64)])
+                if op == 'adrp':   # 按 0 地址反汇编时页基址是 off 所在页；真正的页要按 start+off 算（start 不一定页对齐）
+                    pc0 = int(m[1], 16)
+                    tgt = int(t, 16) - (pc0 & ~0xfff) + ((start + pc0) & ~0xfff)
+                else:
+                    tgt = int(t, 16) + start
+                ar = ', '.join(h + [hex(tgt & M64)])
             off = int(m[1], 16)
             w = int.from_bytes(raw_bytes[off:off + 4], 'little')
             if (w & 0x3b200c00) == 0x38200800 and not (w >> 12 & 1):  # NDK llvm-objdump -M no-aliases 会把 S=0 印成 lsl #size
@@ -215,10 +219,10 @@ class Cpu:
                 if op.endswith('s'):
                     s.setflags(x, v, r, w, op.startswith('sub'))
                 s.p(a[0], r & mask)
-            elif op in ('orr', 'and', 'eor', 'ands', 'bic'):
+            elif op in ('orr', 'and', 'eor', 'ands', 'bic', 'bics'):
                 x, v = s.g(a[1]), s.operand2(a, 2, w)
-                r = {'orr': x | v, 'and': x & v, 'ands': x & v, 'eor': x ^ v, 'bic': x & (~v & mask)}[op] & mask
-                if op == 'ands':
+                r = {'orr': x | v, 'and': x & v, 'ands': x & v, 'eor': x ^ v, 'bic': x & (~v & mask), 'bics': x & (~v & mask)}[op] & mask
+                if op in ('ands', 'bics'):
                     s.N, s.Z, s.C, s.V = r >> (w - 1), int(r == 0), 0, 0
                 s.p(a[0], r)
             elif op == 'mov':
@@ -239,6 +243,12 @@ class Cpu:
                 else:
                     r = (s64(val << (64 - w)) >> (64 - w + n))
                 s.p(a[0], r & mask)
+            elif op == 'ubfx':
+                lsb, width = imm(a[2]), imm(a[3])
+                s.p(a[0], (s.g(a[1]) >> lsb) & ((1 << width) - 1))
+            elif op == 'ubfiz':
+                lsb, width = imm(a[2]), imm(a[3])
+                s.p(a[0], ((s.g(a[1]) & ((1 << width) - 1)) << lsb) & mask)
             elif op == 'madd':
                 s.p(a[0], (s.g(a[3]) + s.g(a[1]) * s.g(a[2])) & mask)
             elif op in ('smaddl', 'umaddl'):
@@ -316,14 +326,17 @@ class Cpu:
                     s.wr(ad, s.g(a[0]), n)
                 if wb:
                     s.p(wb[0], wb[1])
-            elif op in ('stp', 'ldp'):
-                n = 8 if a[0][0] == 'x' else 4
+            elif op in ('stp', 'ldp', 'ldpsw'):
+                n = 4 if op == 'ldpsw' else (8 if a[0][0] == 'x' else 4)
                 ad, wb = s.addr(a[2], a[3] if len(a) > 3 else None)
                 for i in (0, 1):
                     if op == 'stp':
                         s.wr(ad + i * n, s.g(a[i]), n)
                     else:
-                        s.p(a[i], s.rd(ad + i * n, n))
+                        v = s.rd(ad + i * n, n)
+                        if op == 'ldpsw':
+                            v = s64(v << 32) >> 32
+                        s.p(a[i], v)
                 if wb:
                     s.p(wb[0], wb[1])
             elif op in ('adr', 'adrp'):

@@ -1,12 +1,17 @@
 """在原模块自带的杜比 App 上加“通知显示音频信息”，重新打包签名。
-输出在 app/out：LunarisDolby.apk（App）、audioinfo（读系统音频状态的后台小程序）、quiet.dex（关掉“杜比后台服务”通知）。
+输出在 app/out：LunarisDolby.apk（App）、audioinfo（读系统音频状态的后台小程序）、atmosprobe（游戏杜比全景声自检探针）、quiet.dex（关掉“杜比后台服务”通知）。
 
 原 App 的源码不全，所以不重新编译整个 App，只改几处调用，再放进一个新的 dex：
   高级设置页  加一张卡片
   后台服务    启动时顺带启动音频信息；开着音频信息时也留在前台
   场景设置    applyProfileSettings 改由 SceneFix 做：只写用户设过的项，不再把场景出厂调音里的效果写成“关”
   按设备记忆  DeviceStateManager 的存 / 读改由 DeviceMemoryFix 做：只存用户设过的项，换回设备时先恢复出厂调音
-  版本号      5 -> 11（签名换了，系统靠更高的版本号才会换掉旧的）
+  按应用切换  AppProfileMonitorService 拿到前台应用后交给 AppProfileSource：看正在播放的应用，切到后台不再退回默认
+  默认音效    主页“按应用设置音效场景”卡片加一行（DefaultProfileRow），停止播放后回到它
+  主页轮播    ProfileCarousel 跟上当前音效（CarouselSync），滚动重建时不再把旧页写回去
+  均衡器曲线  长按控制点后才能拖，上下滑页面时不误拖
+  头部追踪    NavigationKt / FloatingNavToolbarKt 接入第 4 页“追踪”（HeadTrackNav）
+  版本号      5 -> 13（签名换了，系统靠更高的版本号才会换掉旧的）
 """
 import glob, hashlib, os, re, shutil, struct, subprocess, sys, zipfile
 from pathlib import Path
@@ -43,10 +48,11 @@ KOTLIN = os.environ.get('KOTLIN_STDLIB') or next(iter(sorted(glob.glob(
     r'F:\caches\gradle\caches\modules-2\files-2.1\org.jetbrains.kotlin\kotlin-stdlib\2.3.*\*\kotlin-stdlib-2.3.*.jar'))), '')
 SRC_SHA = '3db88da3fb7c031f1897ca5bd636d9113e9f9194cb59a2e02663d596053994cd'
 SRC_IN_ZIP = 'system/system_ext/priv-app/LunarisDolby/LunarisDolby.apk'
-OLD_NAME, NEW_NAME = 'AlphaDroid-port-3.1.3-20260818', 'AlphaDroid-port-3.1.3-20261204'
-OLD_CODE, NEW_CODE = 5, 11
+OLD_NAME, NEW_NAME = 'AlphaDroid-port-3.1.3-20260818', 'AlphaDroid-port-3.1.3-20261208'
+OLD_CODE, NEW_CODE = 5, 27
 SVC = 'Lorg/lunaris/dolby/service/DolbyEffectService'
 INFO = 'Lorg/lunaris/dolby/info/AudioInfo'
+HTNAV = 'Lorg/lunaris/dolby/headtrack/HeadTrackNav'
 REPO = 'Lorg/lunaris/dolby/data/DolbyRepository'
 DSM = 'Lorg/lunaris/dolby/data/DeviceStateManager'
 
@@ -91,6 +97,79 @@ SMALI = [
      r'    invoke-static {v0, p1, p2}, Lorg/lunaris/dolby/fix/DeviceMemoryFix;->restore(Landroid/content/SharedPreferences;Ljava/lang/String;' + REPO + r';)Z\n\n'
      r'    move-result v0\n\n'
      r'    return v0\n'),
+    # 按应用切换音效：拿到前台应用后交给 AppProfileSource 决定按哪个应用切（说明见 app/src/org/lunaris/dolby/fix/AppProfileSource.java）
+    ('org/lunaris/dolby/service/AppProfileMonitorService.smali', ' checkForegroundApp()V',
+     r'(    invoke-direct \{p0\}, Lorg/lunaris/dolby/service/AppProfileMonitorService;->getForegroundPackage\(\)Ljava/lang/String;\n\n    move-result-object v3\n)',
+     r'\1\n    invoke-static {p0, v3}, Lorg/lunaris/dolby/fix/AppProfileSource;->pick(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;\n\n    move-result-object v3\n'),
+    ('org/lunaris/dolby/service/AppProfileMonitorService.smali', ' startMonitoring()V',
+     r'(    iput-boolean v0, p0, Lorg/lunaris/dolby/service/AppProfileMonitorService;->isMonitoring:Z\n)',
+     r'\1\n    invoke-static {p0}, Lorg/lunaris/dolby/fix/AppProfileSource;->onMonitoringStart(Ljava/lang/Object;)V\n'),
+    # 主页“按应用设置音效场景”：“显示提示”下面加一行“默认音效”（同一列，开着自动切换时才显示）
+    ('org/lunaris/dolby/ui/components/AppProfileSettingsComponentKt.smali', 'AppProfileSettingsCard$lambda$15$0$2(',
+     r'(\n    \.line 622\n)(    invoke-interface/range \{p5 \.\. p5\}, Landroidx/compose/runtime/Composer;->endNode\(\)V\n)',
+     r'\1    invoke-static/range {p5 .. p5}, Lorg/lunaris/dolby/fix/DefaultProfileRow;->content(Landroidx/compose/runtime/Composer;)V\n\n\2'),
+    # 均衡器曲线：长按控制点后才能拖，上下滑页面时不再误拖（参数完全相同，只换检测方式）
+    ('org/lunaris/dolby/ui/components/InteractiveFrequencyResponseCurveKt$InteractiveFrequencyResponseCurve$2$1$1.smali', ' invoke(Landroidx/compose/ui/input/pointer/PointerInputScope;',
+     r'DragGestureDetectorKt;->detectDragGestures\(Landroidx/compose/ui/input/pointer/PointerInputScope;Lkotlin/jvm/functions/Function1;',
+     r'DragGestureDetectorKt;->detectDragGesturesAfterLongPress(Landroidx/compose/ui/input/pointer/PointerInputScope;Lkotlin/jvm/functions/Function1;'),
+    # 主页音效轮播跟上当前音效（被按应用切换等改了以后），否则一碰轮播就把旧的那页写回去
+    ('org/lunaris/dolby/ui/components/ProfileCarouselKt.smali', ' ProfileCarousel(ILkotlin/jvm/functions/Function1;',
+     r'(    check-cast v8, Landroidx/compose/runtime/MutableIntState;\n\n(?:    \.line \d+\n)?    invoke-static \{v4\}, Landroidx/compose/runtime/ComposerKt;->sourceInformationMarkerEnd\(Landroidx/compose/runtime/Composer;\)V\n)',
+     r'\1\n    invoke-static {v5, v6, v8}, Lorg/lunaris/dolby/fix/CarouselSync;->sync(Ljava/lang/Object;ILjava/lang/Object;)V\n'),
+    # 头部追踪可视化：动态第 4 页（HorizontalPager 页数、路由映射、第 4 页内容与切页协程）
+    ('org/lunaris/dolby/ui/screens/NavigationKt.smali', ' MainPagerScreen$lambda$0$0()I',
+     r'    const/4 v0, 0x3\n\n    return v0',
+     r'    invoke-static {}, ' + HTNAV + r';->pageCount()I\n\n    move-result v0\n\n    return v0'),
+    ('org/lunaris/dolby/ui/screens/NavigationKt.smali', ' MainPagerScreen(',
+     r'    invoke-virtual \{v5\}, Landroidx/compose/foundation/pager/PagerState;->getCurrentPage\(\)I\n\n    move-result v6\n\n    const-string v7, "settings"[\s\S]*?move-object/from16 v24, v7',
+     r'    invoke-virtual {v5}, Landroidx/compose/foundation/pager/PagerState;->getCurrentPage()I\n\n'
+     r'    move-result v6\n\n'
+     r'    invoke-static {v6, v8}, ' + HTNAV + r';->routeForPage(ILandroidx/compose/runtime/Composer;)Ljava/lang/String;\n\n'
+     r'    move-result-object v7\n\n'
+     r'    move-object/from16 v24, v7'),
+    ('org/lunaris/dolby/ui/screens/NavigationKt.smali', ' MainPagerScreen$lambda$2$0(',
+     r'(    const p0, -0x2437ee55\n\n    \.line 90\n    invoke-interface \{p5, p0\}, Landroidx/compose/runtime/Composer;->startReplaceGroup\(I\)V\n\n)(    invoke-interface \{p5\}, Landroidx/compose/runtime/Composer;->endReplaceGroup\(\)V)',
+     r'\1    const/4 p2, 0x3\n\n    if-ne p4, p2, :cond_ht_end\n\n    invoke-static {p5}, ' + HTNAV + r';->pageContent(Landroidx/compose/runtime/Composer;)V\n\n    :cond_ht_end\n\2'),
+    ('org/lunaris/dolby/ui/screens/NavigationKt$MainPagerScreen$2$2$1$1$1.smali', ' invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;',
+     r'(    iget-object p1, p0, Lorg/lunaris/dolby/ui/screens/NavigationKt\$MainPagerScreen\$2\$2\$1\$1\$1;->\$route:Ljava/lang/String;\n\n)(    invoke-virtual \{p1\}, Ljava/lang/String;->hashCode\(\)I)',
+     r'\1    const-string v1, "head_tracking"\n\n'
+     r'    invoke-virtual {p1, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z\n\n'
+     r'    move-result v1\n\n'
+     r'    if-eqz v1, :cond_ht_orig\n\n'
+     r'    iget-object v3, p0, Lorg/lunaris/dolby/ui/screens/NavigationKt$MainPagerScreen$2$2$1$1$1;->$pagerState:Landroidx/compose/foundation/pager/PagerState;\n\n'
+     r'    move-object v7, p0\n\n'
+     r'    check-cast v7, Lkotlin/coroutines/Continuation;\n\n'
+     r'    iput v2, p0, Lorg/lunaris/dolby/ui/screens/NavigationKt$MainPagerScreen$2$2$1$1$1;->label:I\n\n'
+     r'    const/4 v4, 0x3\n\n'
+     r'    const/4 v5, 0x0\n\n'
+     r'    const/4 v6, 0x0\n\n'
+     r'    const/4 v8, 0x6\n\n'
+     r'    const/4 v9, 0x0\n\n'
+     r'    invoke-static/range {v3 .. v9}, Landroidx/compose/foundation/pager/PagerState;->animateScrollToPage$default(Landroidx/compose/foundation/pager/PagerState;IFLandroidx/compose/animation/core/AnimationSpec;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;\n\n'
+     r'    move-result-object p0\n\n'
+     r'    if-ne p0, v0, :cond_8c\n\n'
+     r'    goto :goto_8b\n\n'
+     r'    :cond_ht_orig\n\2'),
+    # 悬浮 Dock 栏：条件挂载第 4 项“追踪”，并暴露 NavToolbarItemBridge 复用原版动效与配色
+    ('org/lunaris/dolby/ui/components/FloatingNavToolbarKt.smali', ' FloatingNavToolbar$lambda$0$0(',
+     r'(    invoke-static/range \{v0 \.\. v16\}, Lorg/lunaris/dolby/ui/components/FloatingNavToolbarKt;->NavToolbarItem-LlKo8No\([^\n]+\n\n)(    invoke-static \{\}, Landroidx/compose/runtime/ComposerKt;->isTraceInProgress\(\)Z)',
+     r'\1    move/from16 v0, p0\n\n'
+     r'    move/from16 v1, p12\n\n'
+     r'    move/from16 v2, p13\n\n'
+     r'    move-wide/from16 v3, p1\n\n'
+     r'    move-wide/from16 v5, p3\n\n'
+     r'    move-wide/from16 v7, p5\n\n'
+     r'    move-wide/from16 v9, p7\n\n'
+     r'    move-object/from16 v11, p11\n\n'
+     r'    move-object/from16 v12, p15\n\n'
+     r'    invoke-static/range {v0 .. v12}, ' + HTNAV + r';->toolbarItem(ZZZJJJJLkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;)V\n\n\2'),
+    ('org/lunaris/dolby/ui/components/FloatingNavToolbarKt.smali', ' NavToolbarItem-LlKo8No(',
+     r'^(\.method private static final NavToolbarItem-LlKo8No\()',
+     r'.method public static final NavToolbarItemBridge(Landroidx/compose/ui/graphics/vector/ImageVector;Ljava/lang/String;ZJJJJLkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;ZLandroidx/compose/runtime/Composer;II)V\n'
+     r'    .registers 17\n\n'
+     r'    invoke-static/range {p0 .. p16}, Lorg/lunaris/dolby/ui/components/FloatingNavToolbarKt;->NavToolbarItem-LlKo8No(Landroidx/compose/ui/graphics/vector/ImageVector;Ljava/lang/String;ZJJJJLkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;ZLandroidx/compose/runtime/Composer;II)V\n\n'
+     r'    return-void\n'
+     r'.end method\n\n\1'),
 ]
 
 
@@ -167,18 +246,21 @@ def compile_info(w):
         run('java', '-cp', BT / 'lib/d8.jar', 'com.android.tools.r8.D8', '--release', '--min-api', '35',
             '--lib', ANDROID, '--classpath', stubs, '--classpath', KOTLIN, '--output', dex, *files)
         return (dex / 'classes.dex').read_bytes()
-    quiet = [f for f in out.rglob('*.class') if f.name.startswith('QuietChannel')]
+    quiet = [f for f in out.rglob('*.class') if f.name.startswith('QuietChannel') or f.name.startswith('SpatialBridge')]
     return d8(sorted(f for f in out.rglob('*.class') if f not in quiet)), d8(quiet)
 
 
 def helper(out):
     run(CLANG, '--target=aarch64-linux-android35', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIE', '-pie', '-fstack-protector-strong',
         '-Wl,--build-id=none', '-s', '-o', out / 'audioinfo', APP / 'helper/audioinfo.c')
+    # 游戏杜比全景声自检用的探针（module/atmoscheck.sh 调用）
+    run(CLANG, '--target=aarch64-linux-android35', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIE', '-pie', '-fstack-protector-strong',
+        '-Wl,--build-id=none', '-s', '-o', out / 'atmosprobe', APP / 'helper/atmosprobe.c', '-lOpenSLES')
 
 
 def record(out):
     rows = ''
-    for f in ('LunarisDolby.apk', 'audioinfo', 'quiet.dex'):
+    for f in ('LunarisDolby.apk', 'audioinfo', 'atmosprobe', 'quiet.dex'):
         b = (out / f).read_bytes()
         rows += '%s  %s\n' % (hashlib.sha256(b).hexdigest(), f)
         print(f, len(b), hashlib.sha256(b).hexdigest())
